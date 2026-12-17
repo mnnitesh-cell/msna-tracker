@@ -1,4 +1,4 @@
-// MSNA Time Tracker v57: signed EL can be recorded any time while a code is open ("Mark signed EL received" button with date received, and in Edit once the draft is shared; partners can clear it); Knowledge Transfer entries need the client name(s). v56: "Knowledge Transfer" internal time type (tag colleague(s) + mandatory topic; productive, never billable; each person logs their own hours). v55: score card and Partners' one-on-one discussion are collapsible (choice remembered per browser); the discussion box sits between the score card and the engagement list in each quarter of Performance Appraisal (one per staff per quarter, date + notes, any partner can edit with history kept; confidential: only partners and that staff member can read it, enforced by Firestore rules). v54: goal points count from the staff member's submitted self-assessment (Provisional), and become Final once a partner approves; a rejected entry drops out until resubmitted. v53: Overall quarterly score in Performance Appraisal = appraisal average × 70% + goals 30% (achieved and partner-approved goals only), with a "how it's arrived at" panel. From Q3 FY 2026-27 managers set 3 mandatory goals (10% each) and interns 2 (15% each, optional goal 3 not scored); managers who submitted 2 goals in Q3 add goal 3. v52: Engagement Letter gets a "Not applicable" answer (new and older codes; no EL flag, signed EL check skipped at closure). v51: Assigned Work takes several managers per item, all equal. v50: older codes confirm "Signed EL received" instead of draft; EL saves are field-level; failed saves now show a notice. v49: Assigned Work (firm work given by partners to managers, accept/reopen). v48: Engagement Letter tracking (draft EL asked at code creation, EL pending flags, signed EL check at closure). v47: fixes v46 Update button (openDetail called itself). v46: latest update at top of drawer, update line and "New" pills in lists.
+// MSNA Time Tracker v58: new "Senior" role (on par with interns, plus approving interns' timesheets on engagements they are staffed on and a Compliance view of those interns); seniors' entries go to the engagement manager (partner if none); role change Manager to Senior moves the person to staff on their engagements, hands pending leave approvals to a chosen manager and scores that quarter's goals under the new role; Reactivate asks for the rejoining date and role; Compliance ignores days before joining or rejoining. v57: signed EL can be recorded any time while a code is open ("Mark signed EL received" button with date received, and in Edit once the draft is shared; partners can clear it); Knowledge Transfer entries need the client name(s). v56: "Knowledge Transfer" internal time type (tag colleague(s) + mandatory topic; productive, never billable; each person logs their own hours). v55: score card and Partners' one-on-one discussion are collapsible (choice remembered per browser); the discussion box sits between the score card and the engagement list in each quarter of Performance Appraisal (one per staff per quarter, date + notes, any partner can edit with history kept; confidential: only partners and that staff member can read it, enforced by Firestore rules). v54: goal points count from the staff member's submitted self-assessment (Provisional), and become Final once a partner approves; a rejected entry drops out until resubmitted. v53: Overall quarterly score in Performance Appraisal = appraisal average × 70% + goals 30% (achieved and partner-approved goals only), with a "how it's arrived at" panel. From Q3 FY 2026-27 managers set 3 mandatory goals (10% each) and interns 2 (15% each, optional goal 3 not scored); managers who submitted 2 goals in Q3 add goal 3. v52: Engagement Letter gets a "Not applicable" answer (new and older codes; no EL flag, signed EL check skipped at closure). v51: Assigned Work takes several managers per item, all equal. v50: older codes confirm "Signed EL received" instead of draft; EL saves are field-level; failed saves now show a notice. v49: Assigned Work (firm work given by partners to managers, accept/reopen). v48: Engagement Letter tracking (draft EL asked at code creation, EL pending flags, signed EL check at closure). v47: fixes v46 Update button (openDetail called itself). v46: latest update at top of drawer, update line and "New" pills in lists.
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { initializeApp } from "firebase/app";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, terminate, clearIndexedDbPersistence, waitForPendingWrites, collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDocs, query, where } from "firebase/firestore";
@@ -63,7 +63,7 @@ function KTColleaguePicker({ users=[], meId, value=[], onChange }) {
   const matches = pool.filter(u=>!value.includes(u.id) && (!q.trim() || u.name.toLowerCase().includes(q.trim().toLowerCase()))).slice(0,8);
   const add = id => { onChange([...value,id]); setQ(""); };
   const remove = id => onChange(value.filter(x=>x!==id));
-  const roleCls = r => r==="partner"?"rpa":r==="manager"?"rma":"ria";
+  const roleCls = r => r==="partner"?"rpa":r==="manager"?"rma":r==="senior"?"rsa":"ria";
   return (
     <div style={{position:"relative"}}>
       <div onClick={()=>setOpen(true)} style={{display:"flex",flexWrap:"wrap",gap:6,alignItems:"center",padding:"7px 10px",minHeight:44,border:"1.5px solid",borderColor:open?"var(--navy-mid)":"var(--border)",borderRadius:"var(--r)",background:open?"#fff":"var(--cream)",cursor:"text",transition:"border-color .2s"}}>
@@ -86,7 +86,7 @@ function KTColleaguePicker({ users=[], meId, value=[], onChange }) {
               style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,padding:"9px 12px",cursor:"pointer",fontSize:13,borderBottom:"1px solid var(--border)"}}
               onMouseEnter={e=>{e.currentTarget.style.background="var(--cream)";}} onMouseLeave={e=>{e.currentTarget.style.background="#fff";}}>
               <span className="fw6">{u.name}</span>
-              <span className={`bdg ${roleCls(u.role)}`}>{u.role.charAt(0).toUpperCase()+u.role.slice(1)}</span>
+              <span className={`bdg ${roleCls(u.role)}`}>{roleLabel(u.role)}</span>
             </div>
           ))}
         </div>
@@ -694,6 +694,49 @@ function canUpdateEL(user, p) {
   if(user.role==="manager") return (p.assignedManagers||[]).includes(user.id) || (p.status==="pending_approval"&&p.createdBy===user.id);
   return false;
 }
+// ── v58: ROLES AND TIMESHEET APPROVAL ROUTING ──
+// Seniors are treated like interns everywhere, except that they approve interns' timesheets on engagements they
+// are staffed on, and see those interns in Compliance.
+const STAFF_ROLES = ["intern","senior"];                       // "below manager" roles
+const isStaffRole = r => STAFF_ROLES.includes(r);
+const ROLE_LABEL = { partner:"Partner", manager:"Manager", senior:"Senior", intern:"Intern" };
+const roleLabel = r => ROLE_LABEL[r] || (r ? r.charAt(0).toUpperCase()+r.slice(1) : "");
+const roleBadgeCls = r => r==="partner"?"rpa":r==="manager"?"rma":r==="senior"?"rsa":"ria";
+// Active seniors on the staff list of an engagement
+const seniorsOn = (proj, users) => (proj?.assignedStaff||[]).filter(id => { const u=users.find(x=>x.id===id); return u?.role==="senior" && u.active!==false; });
+// Who approves an engagement entry (not internal time):
+//  intern  → seniors on the engagement, else its managers, else its partners
+//  senior  → managers on the engagement, else its partners
+//  manager → partners
+function engagementApprovalLevel(t, owner, proj, users) {
+  if(!owner || !proj) return null;
+  const hasMgr = (proj.assignedManagers||[]).length>0;
+  if(owner.role==="manager") return "partner";
+  if(owner.role==="senior") return hasMgr ? "manager" : "partner";
+  if(owner.role==="intern") return seniorsOn(proj, users).filter(id=>id!==owner.id).length ? "senior" : hasMgr ? "manager" : "partner";
+  return null;
+}
+// Can this user approve or reject this regular (non on-behalf) entry?
+function canApproveEntry(user, t, users, projects) {
+  const owner = users.find(u=>u.id===t.userId);
+  if(!owner || owner.id===user.id) return false;
+  if(!["manager", ...STAFF_ROLES].includes(owner.role)) return false;
+  if(t.isInternal) {
+    if(user.role==="partner") return true;                       // any partner can act on internal time (backup)
+    if(user.role==="manager") return isStaffRole(owner.role) && (t.internalApprovers||[]).includes(user.id);
+    return false;                                                // seniors never approve internal time
+  }
+  const proj = projects.find(p=>p.id===t.projectId);
+  if(!proj) return false;
+  const level = engagementApprovalLevel(t, owner, proj, users);
+  if(user.role==="partner") return level==="partner" && (proj.assignedPartnerId===user.id || (proj.assignedPartners||[]).includes(user.id));
+  if(user.role==="manager") return level==="manager" && (proj.assignedManagers||[]).includes(user.id);
+  if(user.role==="senior")  return level==="senior" && owner.role==="intern" && (proj.assignedStaff||[]).includes(user.id);
+  return false;
+}
+// Can this user approve timesheets at all (sees the Approvals screen)?
+const isApproverRole = r => ["partner","manager","senior"].includes(r);
+
 // v50: EL changes from the quick buttons are field-level writes; the real-time listener updates every screen.
 function applyELShared(user, p, date) {
   fsUpdate("projects", p.id, { elDraftShared:true, elDraftSharedDate:date, elDraftAutoFromSigned:false, elDraftUpdatedBy:user.id, elDraftUpdatedAt:new Date().toISOString() })
@@ -934,7 +977,7 @@ function ELDashboardCard({ user, users=[], projects=[], onOpenProjects }) {
   const [naP,setNaP] = useState(null); // v52
   const [signNewP,setSignNewP] = useState(null); // v57
   const [showAll,setShowAll] = useState(false);
-  if(user.role==="intern") return null;
+  if(isStaffRole(user.role)) return null;
   const list = projects
     .filter(elNeedsAttention)
     .filter(p=>user.role==="partner" || (p.assignedManagers||[]).includes(user.id) || p.createdBy===user.id)
@@ -1082,7 +1125,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--cream);color:var(--navy);
 .sb-user{padding:16px 22px;border-bottom:1px solid rgba(255,255,255,.08);}
 .sb-name{color:#fff;font-size:14px;font-weight:500;}
 .sb-role{font-size:11px;text-transform:uppercase;letter-spacing:1px;margin-top:3px;}
-.rp{color:var(--gold);} .rm{color:#60a5fa;} .ri{color:#86efac;}
+.rp{color:var(--gold);} .rm{color:#60a5fa;} .ri{color:#86efac;} .rs{color:#5eead4;}
 .sb-nav{flex:1;padding:10px 10px;}
 .ni{display:flex;align-items:center;gap:10px;padding:9px 12px;color:rgba(255,255,255,.5);font-size:13px;cursor:pointer;transition:all .15s;position:relative;border-radius:8px;margin-bottom:1px;}
 .ni:hover{background:rgba(255,255,255,.07);color:rgba(255,255,255,.85);}
@@ -1133,6 +1176,7 @@ tr:hover td{background:#fcfcfc;}
 .rpa{background:var(--gold-pale);color:#92400e;}
 .rma{background:#dbeafe;color:#1e40af;}
 .ria{background:#dcfce7;color:#166534;}
+.rsa{background:#ccfbf1;color:#115e59;}
 
 /* ── MODAL ── */
 .mo{position:fixed;inset:0;background:rgba(15,32,68,.5);backdrop-filter:blur(4px);z-index:1000;display:flex;align-items:center;justify-content:center;padding:20px;}
@@ -1250,7 +1294,7 @@ function Login({ onLogin }) {
 // ══════════════════════════════════════════════════════════════
 function Sidebar({ user, tab, setTab, onLogout, pendingCount, leavePendingCount=0, projPendingCount=0, projClosurePendingCount=0, appraisalPendingCount=0, goalPendingCount=0, paOverdueCount=0, awCount=0 }) {
   const isAdmin = user.email===ADMIN_EMAIL;
-  const role = user.role; // "partner" | "manager" | "intern"
+  const role = user.role; // "partner" | "manager" | "senior" | "intern"
 
   // ── Nav groups with role gates ──────────────────────────────
   // Each group: { label, items[] } — label null = no section header (top-level)
@@ -1264,7 +1308,7 @@ function Sidebar({ user, tab, setTab, onLogout, pendingCount, leavePendingCount=
     },
     {
       label: "My Work",
-      roles: ["partner","manager","intern"], // group visible to all
+      roles: ["partner","manager","senior","intern"], // group visible to all
       items: [
         { id:"week",       icon:"calendar", label:"My Week" },
         { id:"timesheets", icon:"clock",    label:"Timesheets" },
@@ -1274,10 +1318,10 @@ function Sidebar({ user, tab, setTab, onLogout, pendingCount, leavePendingCount=
     },
     {
       label: "Engagements",
-      roles: ["partner","manager","intern"], // all roles see Projects; Approvals filtered per-item below
+      roles: ["partner","manager","senior","intern"], // all roles see Projects; Approvals filtered per-item below
       items: [
-        { id:"projects",  icon:"folder",  label:"Projects",  projBadge:true, roles:["partner","manager","intern"] },
-        { id:"approvals", icon:"shield",  label:"Approvals", badge:true,     roles:["partner","manager"] },
+        { id:"projects",  icon:"folder",  label:"Projects",  projBadge:true, roles:["partner","manager","senior","intern"] },
+        { id:"approvals", icon:"shield",  label:"Approvals", badge:true,     roles:["partner","manager","senior"] },
       ]
     },
     {
@@ -1298,14 +1342,14 @@ function Sidebar({ user, tab, setTab, onLogout, pendingCount, leavePendingCount=
     },
     {
       label: "Compliance",
-      roles: ["partner","manager"], // managers need this to track intern non-compliance
+      roles: ["partner","manager","senior"], // managers and seniors track interns' non-compliance (v58)
       items: [
         { id:"compliance", icon:"shield", label:"Compliance" },
       ]
     },
     {
       label: "Performance",
-      roles: ["partner","manager","intern"], // everyone sees their own appraisals; scope enforced inside the module
+      roles: ["partner","manager","senior","intern"], // everyone sees their own appraisals; scope enforced inside the module
       items: [
         { id:"appraisal", icon:"star", label:"Performance Appraisal", appraisalBadge:true },
         { id:"goals",     icon:"target", label:"Goal Setting", goalBadge:true },
@@ -1396,8 +1440,8 @@ function Dashboard({ user, users=[], projects=[], tss=[], paActions=[], onOpenAc
   const billVal  = approved.filter(t=>t.billable).reduce((s,t)=>s+t.hours*(users.find(u=>u.id===t.userId)?.billingRate||0),0);
   const pending  = isP
     ? tss.filter(t=>["pending","resubmitted"].includes(t.status)&&users.find(u=>u.id===t.userId)?.role==="manager").length
-    : user.role==="manager"
-    ? tss.filter(t=>["pending","resubmitted"].includes(t.status)&&users.find(u=>u.id===t.userId)?.role==="intern").length
+    : isApproverRole(user.role)
+    ? tss.filter(t=>["pending","resubmitted"].includes(t.status)&&canApproveEntry(user, t, users, projects)).length
     : mySheets.filter(t=>t.status==="pending").length;
   const activeP  = projects.filter(p=>p.status==="active").length;
 
@@ -1449,7 +1493,7 @@ function Dashboard({ user, users=[], projects=[], tss=[], paActions=[], onOpenAc
       <div className="sg">
         <div className="sc"><div className="sv">{activeP}</div><div className="sl">Active Engagements</div></div>
         <div className="sc"><div className="sv">{totalHrs.toFixed(1)}</div><div className="sl">{isP?"Firm Hours":"My Approved Hrs"}</div></div>
-        {user.role!=="intern"&&<div className="sc"><div className="sv" style={{color:"var(--gold)"}}>{fmtCurrency(billVal)}</div><div className="sl">Billing Value</div></div>}
+        {!isStaffRole(user.role)&&<div className="sc"><div className="sv" style={{color:"var(--gold)"}}>{fmtCurrency(billVal)}</div><div className="sl">Billing Value</div></div>}
         <div className="sc"><div className="sv" style={{color:pending>0?"var(--amber)":"var(--green)"}}>{pending}</div><div className="sl">{user.role==="intern"?"Pending Entries":"Pending Approvals"}</div></div>
       </div>
       {isP&&<PADashboardCard user={user} actions={paActions} onOpen={onOpenActions}/>}
@@ -2116,15 +2160,17 @@ function AssignModal({ project, users:propUsers=[], onSave, onClose }) {
               </label>;
             })}
           </div>
-          {/* Managers and Interns */}
-          {["manager","intern"].map(role=>(
-            <div key={role} className="mb16">
-              <div className="fl" style={{marginBottom:10}}>{role.charAt(0).toUpperCase()+role.slice(1)}s</div>
-              {users.filter(u=>u.role===role&&u.active).slice().sort((a,b)=>a.name.localeCompare(b.name)).map(u=>{
-                const checked=role==="manager"?managers.includes(u.id):staff.includes(u.id);
+          {/* Managers, then seniors and interns together (v58: seniors sit on the staff list with a badge) */}
+          {[{key:"manager",label:"Managers",roles:["manager"]},{key:"staff",label:"Seniors and Interns",roles:STAFF_ROLES}].map(sec=>(
+            <div key={sec.key} className="mb16">
+              <div className="fl" style={{marginBottom:10}}>{sec.label}</div>
+              {users.filter(u=>sec.roles.includes(u.role)&&u.active).slice().sort((a,b)=>(a.role===b.role?0:a.role==="senior"?-1:b.role==="senior"?1:0)||a.name.localeCompare(b.name)).map(u=>{
+                const checked=sec.key==="manager"?managers.includes(u.id):staff.includes(u.id);
                 return <label key={u.id} style={{display:"flex",alignItems:"center",gap:10,padding:"9px 0",cursor:"pointer",borderBottom:"1px solid var(--border)"}}>
-                  <input type="checkbox" checked={checked} onChange={()=>toggle(u.id,role)} style={{width:15,height:15}}/>
-                  <span className="fw6 ts">{u.name}</span><span className="tx tsl">{u.email}</span>
+                  <input type="checkbox" checked={checked} onChange={()=>toggle(u.id,u.role)} style={{width:15,height:15}}/>
+                  <span className="fw6 ts">{u.name}</span>
+                  {sec.key==="staff"&&<span className={`bdg ${roleBadgeCls(u.role)}`} style={{fontSize:10}}>{roleLabel(u.role)}</span>}
+                  <span className="tx tsl">{u.email}</span>
                 </label>;
               })}
             </div>
@@ -2332,7 +2378,7 @@ function Projects({ user, projects=[], setProjects, users=[], tss=[], appraisals
   const pendingCount = projects.filter(p=>p.status==="pending_approval").length;
   const closurePendingCount = projects.filter(p=>p.status==="pending_closure").length;
   const hasFilters = search||filterPartner||filterCat||filterFee||filterEL;
-  const showEL = user.role!=="intern"; // v48: interns don't see EL flags
+  const showEL = !isStaffRole(user.role); // v48: interns (and v58 seniors) don't see EL flags
 
   return (
     <div>
@@ -2635,11 +2681,11 @@ function Projects({ user, projects=[], setProjects, users=[], tss=[], appraisals
               {["partner","manager","intern"].map(role=>(
                 <div key={role} className="mb16">
                   <div style={{fontSize:12,fontWeight:600,color:"var(--slate)",textTransform:"uppercase",letterSpacing:"0.5px",marginBottom:8}}>
-                    {role==="partner"?"Additional Partners":role.charAt(0).toUpperCase()+role.slice(1)+"s"}
+                    {role==="partner"?"Additional Partners":role==="intern"?"Seniors and Interns":"Managers"}
                   </div>
                   {role==="partner"&&<div className="tx tsl" style={{marginBottom:8,fontSize:12}}>The Assigned Partner above is already included. Add other partners working on this engagement.</div>}
                   <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
-                    {users.filter(u=>u.role===role&&u.active&&(role!=="partner"||u.id!==form.assignedPartnerId)).slice().sort((a,b)=>a.name.localeCompare(b.name)).map(u=>{
+                    {users.filter(u=>(role==="intern"?isStaffRole(u.role):u.role===role)&&u.active&&(role!=="partner"||u.id!==form.assignedPartnerId)).slice().sort((a,b)=>(a.role===b.role?0:a.role==="senior"?-1:b.role==="senior"?1:0)||a.name.localeCompare(b.name)).map(u=>{
                       const isAssigned = role==="manager"
                         ? (form.assignedManagers||[]).includes(u.id)
                         : role==="partner"
@@ -2657,6 +2703,7 @@ function Projects({ user, projects=[], setProjects, users=[], tss=[], appraisals
                             }
                           }} style={{width:14,height:14,accentColor:"var(--navy)"}}/>
                           <span style={{fontSize:13,fontWeight:isAssigned?600:400,color:"var(--navy)"}}>{u.name}</span>
+                          {u.role==="senior"&&<span className="bdg rsa" style={{fontSize:10,marginLeft:"auto"}}>Senior</span>}
                         </label>
                       );
                     })}
@@ -2709,36 +2756,10 @@ function Approvals({ user, tss=[], setTss, users=[], projects=[] }) {
   const toggleSort=col=>{if(sortCol===col){setSortDir(d=>d==="asc"?"desc":"asc");}else{setSortCol(col);setSortDir("desc");}setPendPage(1);};
   const sortIcon=col=>sortCol===col?(sortDir==="asc"?" ↑":" ↓"):"";
   const isP=user.role==="partner";
-  const myMgrProjIds = !isP
-    ? projects.filter(p=>(p.assignedManagers||[]).includes(user.id)).map(p=>p.id)
-    : [];
 
-  const pending=tss.filter(t=>{
-    const u2=users.find(u=>u.id===t.userId);
-    if(!["pending","resubmitted"].includes(t.status)) return false;
-
-    if(isP){
-      // Partners approve: managers, AND interns on projects with no managers
-      if(u2?.role!=="manager"&&u2?.role!=="intern") return false;
-      // Internal time: visible to ALL partners (any partner can approve as backup),
-      // even though specific partner(s) were originally requested by the staff member.
-      if(t.isInternal) return true;
-      // Engagement time
-      const proj = projects.find(px=>px.id===t.projectId);
-      if(!proj) return false;
-      const isMyProject = proj.assignedPartnerId===user.id || (proj.assignedPartners||[]).includes(user.id);
-      if(!isMyProject) return false;
-      const projHasManagers = (proj.assignedManagers||[]).length > 0;
-      if(u2?.role==="manager") return true; // manager entries always go to assigned partner
-      if(u2?.role==="intern") return !projHasManagers; // interns only if no managers on project
-      return false;
-    }
-
-    // Manager: only approve interns
-    if(u2?.role!=="intern") return false;
-    if(t.isInternal) return (t.internalApprovers||[]).includes(user.id);
-    return myMgrProjIds.includes(t.projectId);
-  });
+  // v58: one routing rule for everyone (see canApproveEntry): seniors approve interns on their engagements,
+  // managers approve seniors (and interns where no senior is staffed), partners approve managers.
+  const pending=tss.filter(t=>["pending","resubmitted"].includes(t.status) && canApproveEntry(user, t, users, projects));
 
   // On-behalf pending: entries filed by managers on behalf of this partner
   const pendingOnBehalf = isP ? tss.filter(t=>
@@ -2749,22 +2770,10 @@ function Approvals({ user, tss=[], setTss, users=[], projects=[] }) {
   const allPending = [...pending, ...pendingOnBehalf];
 
   const history=tss.filter(t=>{
-    const u2=users.find(u=>u.id===t.userId);
-    if(["pending","resubmitted"].includes(t.status)) return false;
-    if(isP){
-      if(u2?.role!=="manager"&&u2?.role!=="intern") return false;
-      if(t.isInternal) return true; // history: visible to all partners, same as pending
-      const proj = projects.find(px=>px.id===t.projectId);
-      if(!proj) return false;
-      const isMyProject = proj.assignedPartnerId===user.id||(proj.assignedPartners||[]).includes(user.id);
-      if(!isMyProject) return false;
-      if(u2?.role==="manager") return true;
-      if(u2?.role==="intern") return (proj.assignedManagers||[]).length===0;
-      return false;
-    }
-    if(u2?.role!=="intern") return false;
-    if(!isP&&!t.isInternal&&!myMgrProjIds.includes(t.projectId)) return false;
-    return true;
+    if(["pending","resubmitted","pending_partner"].includes(t.status)) return false;
+    if(t.approvedBy===user.id || t.rejectedBy===user.id) return true;   // anything this user decided
+    if(!["approved","rejected"].includes(t.status)) return false;
+    return canApproveEntry(user, t, users, projects);
   }).slice().reverse();
 
   const approve=id=>{
@@ -3163,7 +3172,7 @@ function Reports({ user, users=[], projects=[], tss=[], locked:lockedMonths=[], 
             <thead><tr><th>Staff</th><th>Role</th><th>Rate/hr</th><th>Total Hrs</th><th>Billable Hrs</th><th>Billing Value</th></tr></thead>
             <tbody>{staffData.map(d=><tr key={d.u.id}>
               <td className="fw6">{d.u.name}</td>
-              <td><span className={`bdg ${d.u.role==="partner"?"rpa":d.u.role==="manager"?"rma":"ria"}`}>{d.u.role}</span></td>
+              <td><span className={`bdg ${roleBadgeCls(d.u.role)}`}>{d.u.role}</span></td>
               <td>{fmtCurrency(d.u.billingRate)}</td><td>{fmtHrs(d.totalH)}h</td><td>{fmtHrs(d.billH)}h</td><td className="fw6 tgo">{fmtCurrency(d.val)}</td>
             </tr>)}</tbody>
           </table></div>
@@ -3175,7 +3184,7 @@ function Reports({ user, users=[], projects=[], tss=[], locked:lockedMonths=[], 
               const all=tss.filter(t=>t.userId===u.id);
               return <tr key={u.id}>
                 <td className="fw6">{u.name}</td>
-                <td><span className={`bdg ${u.role==="partner"?"rpa":u.role==="manager"?"rma":"ria"}`}>{u.role}</span></td>
+                <td><span className={`bdg ${roleBadgeCls(u.role)}`}>{u.role}</span></td>
                 <td><span className="bdg bp2">{all.filter(t=>t.status==="pending").length}</span></td>
                 <td><span className="bdg brs">{all.filter(t=>t.status==="resubmitted").length}</span></td>
                 <td><span className="bdg ba">{all.filter(t=>t.status==="approved").length}</span></td>
@@ -3279,7 +3288,7 @@ function AuditTrail({ audit=[] }) {
 // ══════════════════════════════════════════════════════════════
 // USER MANAGEMENT
 // ══════════════════════════════════════════════════════════════
-function UserManagement({ user, users=[], setUsers, isPartner=false }) {
+function UserManagement({ user, users=[], setUsers, isPartner=false, projects=[], setProjects, leaves=[], setLeaves, goals=[], setGoals }) {
   const [showM,setSM]     =useState(false);
   const [editU,setEU]     =useState(null);
   const [form,setF]       =useState({name:"",email:"",role:"intern",dateOfJoining:"",billingRate:"",billingRateEffectiveDate:"",actualRate:"",actualRateEffectiveDate:"",password:""});
@@ -3289,6 +3298,8 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
   const [search,setSrch]  =useState("");
   const [umPage,setUMPage]=useState(1);
   const [deactivateFor,setDeactivateFor]=useState(null); // { id, name, date }
+  const [reactivateFor,setReactivateFor]=useState(null); // v58: { id, name, date, role }
+  const [roleChange,setRoleChange]=useState(null);       // v58: { date, leaveTo, err } when a manager moves to Senior/Intern
   const [saving,setSaving]=useState(false);
   const [resetMsg,setResetMsg]=useState("");
   const UM_PAGE = 10;
@@ -3317,13 +3328,18 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
     }
   };
 
-  const save= async ()=>{
+  const save= async (opts={})=>{
     if(saving) return;
     setFerr("");
     if(!form.name||!form.email||!form.billingRate){setFerr("Name, email and billing rate are required.");return;}
     if(!editU && !form.dateOfJoining){setFerr("Date of joining is required for new staff.");return;}
     if(!roleKey(form.email).endsWith("@msna.co.in")){setFerr("Must be an @msna.co.in address.");return;}
     if(editU){
+      // v58: a manager moving to Senior or Intern needs the hand-over step first
+      if(!opts.roleChangeDone && editU.role==="manager" && isStaffRole(form.role)){
+        setRoleChange({ date:todayStr(), leaveTo:"", err:"" });
+        return;
+      }
       setSaving(true);
       try { await writeRates(editU.id); }
       catch(e){ console.error("Rates save error",e); setFerr("Could not save the cost rate. Please try again."); setSaving(false); return; }
@@ -3378,9 +3394,55 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
     addAudit(user.id,user.name,"TOGGLE_USER",`Deactivated ${deactivateFor.id} effective ${deactivateFor.date}`);
     setDeactivateFor(null);
   };
-  const reactivate = id => {
-    setUsers(p=>p.map(u=>u.id===id?{...u,active:true,reactivatedFrom:todayStr(),inactiveFrom:null}:u));
-    addAudit(user.id,user.name,"TOGGLE_USER",`Reactivated ${id}`);
+  // v58: reactivation asks for the rejoining date and the role on return.
+  // The rejoining date counts as a fresh join (grace windows, Compliance ignores the days before it).
+  const requestReactivate = u => setReactivateFor({ id:u.id, name:u.name, date:todayStr(), role:u.role });
+  const confirmReactivate = () => {
+    const r = reactivateFor; if(!r?.date) return;
+    const old = users.find(u=>u.id===r.id);
+    setUsers(p=>p.map(u=>u.id===r.id?{...u,active:true,reactivatedFrom:r.date,inactiveFrom:null,role:r.role,
+      ...(old&&old.role!==r.role?{roleHistory:[...(u.roleHistory||[]),{from:old.role,to:r.role,date:r.date}]}:{})}:u));
+    addAudit(user.id,user.name,"TOGGLE_USER",`Reactivated ${old?.email||r.id} as ${roleLabel(r.role)}, rejoined ${fmtDate(r.date)}`);
+    setReactivateFor(null);
+  };
+
+  // v58: Manager → Senior/Intern hand-over, run together with the profile save.
+  //  1. On every open engagement (active, pending approval, pending closure) they move from managers to staff.
+  //     Closed engagements keep their history.
+  //  2. Leave requests waiting on their manager approval go to the chosen manager.
+  //  3. Goals already submitted as a manager for the quarter of the change are scored under the new role.
+  const rcTarget = editU;
+  const rcOpenProjects = rcTarget ? projects.filter(p=>["active","pending_approval","pending_closure"].includes(p.status)&&(p.assignedManagers||[]).includes(rcTarget.id)) : [];
+  const rcNoMgrLeft = rcOpenProjects.filter(p=>(p.assignedManagers||[]).filter(id=>id!==rcTarget.id).length===0);
+  const rcPendingLeaves = rcTarget ? leaves.filter(l=>l.status==="pending_manager"&&(l.approverManagers||[]).includes(rcTarget.id)&&!(l.managerApprovals||[]).includes(rcTarget.id)) : [];
+  const rcOtherManagers = users.filter(u=>u.role==="manager"&&u.active&&u.id!==rcTarget?.id).slice().sort((a,b)=>a.name.localeCompare(b.name));
+  const confirmRoleChange = async () => {
+    const rc = roleChange; const t = rcTarget; if(!rc||!t) return;
+    if(!rc.date){ setRoleChange(x=>({...x,err:"Pick the effective date."})); return; }
+    if(rcPendingLeaves.length && !rc.leaveTo){ setRoleChange(x=>({...x,err:"Pick the manager who takes over the pending leave approvals."})); return; }
+    const newRole = form.role;
+    const ids = new Set(rcOpenProjects.map(p=>p.id));
+    if(ids.size) setProjects(prev=>prev.map(p=>!ids.has(p.id)?p:{...p,
+      assignedManagers:(p.assignedManagers||[]).filter(x=>x!==t.id),
+      assignedStaff:[...new Set([...(p.assignedStaff||[]),t.id])]}));
+    if(rcPendingLeaves.length){
+      const lids = new Set(rcPendingLeaves.map(l=>l.id));
+      setLeaves(prev=>prev.map(l=>!lids.has(l.id)?l:{...l,
+        approverManagers:[...new Set((l.approverManagers||[]).map(x=>x===t.id?rc.leaveTo:x))]}));
+    }
+    const fy = fyOfDate(rc.date), quarter = fyQuarterOfDate(rc.date);
+    const gRecs = goals.filter(g=>g.staffId===t.id&&g.fy===fy&&g.quarter===quarter&&g.goalRole==="manager");
+    if(gRecs.length){
+      const gids = new Set(gRecs.map(g=>g.id));
+      setGoals(prev=>prev.map(g=>!gids.has(g.id)?g:{...g,goalRole:newRole,goalRoleChangedFrom:"manager",goalRoleChangedOn:rc.date}));
+    }
+    setUsers(p=>p.map(u=>u.id===t.id?{...u,roleHistory:[...(u.roleHistory||[]),{from:t.role,to:newRole,date:rc.date}]}:u));
+    const leaveName = users.find(u=>u.id===rc.leaveTo)?.name;
+    addAudit(user.id,user.name,"ROLE_CHANGE",`${t.email}: Manager to ${roleLabel(newRole)} from ${fmtDate(rc.date)}. Moved to staff on ${ids.size} open engagement(s)`
+      +(rcPendingLeaves.length?`; ${rcPendingLeaves.length} pending leave approval(s) moved to ${leaveName}`:"")
+      +(gRecs.length?`; ${quarter} FY ${fy} goals scored as ${roleLabel(newRole)}`:""));
+    setRoleChange(null);
+    await save({ roleChangeDone:true });
   };
   const deleteUser=id=>{
     const target=users.find(u=>u.id===id);
@@ -3416,6 +3478,7 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
           <option value="">All Roles</option>
           <option value="partner">Partner</option>
           <option value="manager">Manager</option>
+          <option value="senior">Senior</option>
           <option value="intern">Intern</option>
         </select>
         <select className="fs" style={{width:"auto",fontSize:13,padding:"8px 12px"}} value={filterStatus} onChange={e=>{setFS(e.target.value);setUMPage(1);}}>
@@ -3435,7 +3498,7 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
               <td className="tx tsl" style={{fontSize:12}}>{(umPage-1)*UM_PAGE+idx+1}</td>
               <td className="fw6">{u.name}{u.email===ADMIN_EMAIL&&<span className="tx tgo"> ★ Admin</span>}</td>
               <td className="ts tsl">{u.email}</td>
-              <td><span className={`bdg ${u.role==="partner"?"rpa":u.role==="manager"?"rma":"ria"}`}>{u.role.charAt(0).toUpperCase()+u.role.slice(1)}</span></td>
+              <td><span className={`bdg ${roleBadgeCls(u.role)}`}>{roleLabel(u.role)}</span></td>
               <td className="ts">{u.dateOfJoining?fmtDate(u.dateOfJoining):<span className="tx tsl">—</span>}</td>
               <td className="ts">{!u.active&&u.inactiveFrom?fmtDate(u.inactiveFrom):<span className="tx tsl">—</span>}</td>
               <td>
@@ -3451,7 +3514,7 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
               <td><span className={`bdg ${u.active?"bac":"bcl"}`}>{u.active?"Active":"Inactive"}</span></td>
               <td><div className="fx g8">
                 {isPartnerUser&&<button className="btn bgh bic bsm" onClick={()=>openEdit(u)}><I n="edit" s={14}/></button>}
-                {u.id!==user.id&&<button className={`btn bsm ${u.active?"bd":"bsc"}`} onClick={()=>u.active?requestDeactivate(u):reactivate(u.id)}>{u.active?"Deactivate":"Activate"}</button>}
+                {u.id!==user.id&&<button className={`btn bsm ${u.active?"bd":"bsc"}`} onClick={()=>u.active?requestDeactivate(u):requestReactivate(u)}>{u.active?"Deactivate":"Reactivate"}</button>}
                 {u.id!==user.id&&u.email!==ADMIN_EMAIL&&<button className="btn bd bic bsm" title="Delete user" onClick={()=>deleteUser(u.id)}><I n="trash" s={14}/></button>}
               </div></td>
             </tr>
@@ -3475,7 +3538,7 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
             <div className="fg"><label className="fl">Email</label><input className="fi" placeholder="rahul@msna.co.in" value={form.email} onChange={e=>setF(f=>({...f,email:e.target.value}))} disabled={!!editU}/></div>
             <div className="fg"><label className="fl">Role</label>
               <select className="fs" value={form.role} onChange={e=>setF(f=>({...f,role:e.target.value}))}>
-                <option value="intern">Intern</option><option value="manager">Manager</option><option value="partner">Partner</option>
+                <option value="intern">Intern</option><option value="senior">Senior</option><option value="manager">Manager</option><option value="partner">Partner</option>
               </select>
             </div>
             <div className="fg"><label className="fl">Date of Joining{!editU&&" *"}</label><input type="date" className="fi" value={form.dateOfJoining} onChange={e=>setF(f=>({...f,dateOfJoining:e.target.value}))}/></div>
@@ -3512,7 +3575,57 @@ function UserManagement({ user, users=[], setUsers, isPartner=false }) {
             )}
             <div className="md-actions">
               <button className="btn bgh" onClick={()=>setSM(false)}>Cancel</button>
-              <button className="btn bp" onClick={save} disabled={saving}><I n="check" s={15}/>{saving?"Saving...":editU?"Save Changes":"Create Account"}</button>
+              <button className="btn bp" onClick={()=>save()} disabled={saving}><I n="check" s={15}/>{saving?"Saving...":editU?"Save Changes":"Create Account"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {roleChange&&rcTarget&&(
+        <div className="mo" onClick={()=>setRoleChange(null)} style={{zIndex:1100}}>
+          <div className="md" style={{maxWidth:480}} onClick={e=>e.stopPropagation()}>
+            <div className="md-title">Change role: {rcTarget.name}, Manager to {roleLabel(form.role)}</div>
+            {roleChange.err&&<div className="err">{roleChange.err}</div>}
+            <div className="fg"><label className="fl">Effective from</label>
+              <input type="date" className="fi" value={roleChange.date} onChange={e=>setRoleChange(x=>({...x,date:e.target.value,err:""}))}/>
+            </div>
+            <div className="al al-i" style={{marginBottom:12}}><I n="info" s={14}/><div>
+              Moves {rcTarget.name.split(" ")[0]} from manager to staff on <strong>{rcOpenProjects.length}</strong> open engagement{rcOpenProjects.length===1?"":"s"}. Closed engagements keep their history.
+              {rcNoMgrLeft.length>0&&<div style={{marginTop:6,color:"#92400e"}}>No other manager on: {rcNoMgrLeft.map(p=>p.code).join(", ")}. Seniors' time there will go to the partner.</div>}
+            </div></div>
+            {rcPendingLeaves.length>0&&(
+              <div className="fg"><label className="fl">Pending leave approvals ({rcPendingLeaves.length}) move to</label>
+                <select className="fs" value={roleChange.leaveTo} onChange={e=>setRoleChange(x=>({...x,leaveTo:e.target.value,err:""}))}>
+                  <option value="">Select a manager</option>
+                  {rcOtherManagers.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
+              </div>
+            )}
+            <div className="tx tsl" style={{fontSize:12,marginBottom:8}}>Goals already submitted for this quarter are scored under the new role. Interns' timesheets on their engagements come to them for approval as a Senior.</div>
+            <div className="md-actions">
+              <button className="btn bgh" onClick={()=>setRoleChange(null)}>Cancel</button>
+              <button className="btn bp" onClick={confirmRoleChange} disabled={saving}><I n="check" s={15}/>Change role</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reactivateFor&&(
+        <div className="mo" onClick={()=>setReactivateFor(null)}>
+          <div className="md" style={{maxWidth:420}} onClick={e=>e.stopPropagation()}>
+            <div className="md-title">Reactivate {reactivateFor.name}</div>
+            <p className="ts tsl mb16">Their earlier history stays. The rejoining date counts as a fresh join for goal setting and appraisals, and Compliance does not check the days before it.</p>
+            <div className="fg"><label className="fl">Rejoining date</label>
+              <input type="date" className="fi" value={reactivateFor.date} onChange={e=>setReactivateFor(r=>({...r,date:e.target.value}))}/>
+            </div>
+            <div className="fg"><label className="fl">Role on return</label>
+              <select className="fs" value={reactivateFor.role} onChange={e=>setReactivateFor(r=>({...r,role:e.target.value}))}>
+                <option value="intern">Intern</option><option value="senior">Senior</option><option value="manager">Manager</option><option value="partner">Partner</option>
+              </select>
+            </div>
+            <div className="md-actions">
+              <button className="btn bgh" onClick={()=>setReactivateFor(null)}>Cancel</button>
+              <button className="btn bp" onClick={confirmReactivate} disabled={!reactivateFor.date}><I n="check" s={15}/>Reactivate</button>
             </div>
           </div>
         </div>
@@ -4282,10 +4395,16 @@ function Compliance({ user, users=[], tss=[], projects=[] }) {
   const workdays = week.slice(0,5).filter(d=>d<=today); // eslint-disable-line no-unused-vars
   const dayNames = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 
-  // Partners see interns + managers; managers see only interns (their team)
+  // Partners see everyone below partner; managers see seniors and interns;
+  // v58: seniors see only the interns on the active engagements they are staffed on.
   const isCompPartner = user.role==="partner";
-  const allowedRoles = isCompPartner ? ["intern","manager"] : ["intern"];
+  const isCompSenior  = user.role==="senior";
+  const allowedRoles = isCompPartner ? ["intern","senior","manager"] : isCompSenior ? ["intern"] : ["intern","senior"];
+  const seniorInternIds = isCompSenior
+    ? new Set(projects.filter(p=>p.status==="active"&&(p.assignedStaff||[]).includes(user.id)).flatMap(p=>p.assignedStaff||[]))
+    : null;
   const staff = users.filter(u=>u.active&&allowedRoles.includes(u.role))
+    .filter(u=>!seniorInternIds||seniorInternIds.has(u.id))
     .filter(u=>filterRole==="all"||u.role===filterRole);
 
   // For each staff member compute compliance
@@ -4296,7 +4415,9 @@ function Compliance({ user, users=[], tss=[], projects=[] }) {
       const isPast = d<=today;
       const isWeekend = i>=5;
       const isFuture = d>today;
-      const isBeforeTracking = d<"2026-04-01";
+      // v58: days before joining (or rejoining after a break) are not checked
+      const joinedOn = effectiveJoinDate(u);
+      const isBeforeTracking = d<"2026-04-01" || (!!joinedOn && d<joinedOn);
       return { date:d, dayName:dayNames[i], hrs, isPast, isWeekend, isFuture, isBeforeTracking,
         status: isFuture||isWeekend||isBeforeTracking?"na": hrs>=MIN_HOURS?"ok": hrs>0?"low":"zero" };
     });
@@ -4342,6 +4463,7 @@ function Compliance({ user, users=[], tss=[], projects=[] }) {
         <select className="fs" style={{width:"auto",fontSize:13,padding:"7px 12px"}} value={filterRole} onChange={e=>setFilterRole(e.target.value)}>
           <option value="all">All Staff</option>
           {isCompPartner&&<option value="manager">Managers Only</option>}
+          {!isCompSenior&&<option value="senior">Seniors Only</option>}
           <option value="intern">Interns Only</option>
         </select>
         <select className="fs" style={{width:"auto",fontSize:13,padding:"7px 12px"}} value={filterStatus} onChange={e=>setFilterStatus(e.target.value)}>
@@ -4492,6 +4614,7 @@ const LEAVE_CSS = `
 .lv-tag.intern{background:#e0e7ff;color:#3730a3;}
 .lv-tag.manager{background:#fef3c7;color:#92400e;}
 .lv-tag.partner{background:#d1fae5;color:#065f46;}
+.lv-tag.senior{background:#ccfbf1;color:#115e59;}
 .lv-today-card{background:#fff;border-radius:12px;border:1px solid var(--border);padding:16px 20px;}
 .lv-req-card{background:#fff;border-radius:12px;border:1.5px solid var(--border);padding:14px 18px;display:flex;align-items:flex-start;gap:14px;}
 .lv-req-card.pending-m{border-left:3px solid var(--amber);}
@@ -4502,6 +4625,7 @@ const LEAVE_CSS = `
 .lv-av.intern{background:#e0e7ff;color:#3730a3;}
 .lv-av.manager{background:#fef3c7;color:#92400e;}
 .lv-av.partner{background:#d1fae5;color:#065f46;}
+.lv-av.senior{background:#ccfbf1;color:#115e59;}
 .lv-info{flex:1;min-width:0;}
 .lv-name{font-size:13px;font-weight:600;color:var(--navy);}
 .lv-dates{font-size:12px;color:var(--slate);margin-top:2px;}
@@ -4554,7 +4678,7 @@ function Leave({ user, users=[], leaves=[], setLeaves, tss=[] }) {
 
   const isPartner = user.role==="partner";
   const isManager = user.role==="manager";
-  const isIntern  = user.role==="intern";
+  const isIntern  = isStaffRole(user.role); // v58: seniors follow the intern leave route
   const canSeeCalendar = isPartner || isManager;
 
   // All managers and partners for approver selection
@@ -4753,8 +4877,8 @@ function Leave({ user, users=[], leaves=[], setLeaves, tss=[] }) {
 
     // Staff = interns and managers only
     // Sort by category (manager before intern), then by date of joining ascending
-    const roleOrder = {manager:0,intern:1};
-    const staff = users.filter(u=>u.active&&["intern","manager"].includes(u.role))
+    const roleOrder = {manager:0,senior:1,intern:2};
+    const staff = users.filter(u=>u.active&&["intern","senior","manager"].includes(u.role))
       .sort((a,b)=>{
         const ro = (roleOrder[a.role]??99)-(roleOrder[b.role]??99);
         if(ro!==0) return ro;
@@ -5490,7 +5614,7 @@ function ProductivityDashboard({ users=[], projects=[], tss=[] }) {
         });
       }
       if(refRole.current){
-        const roles=["intern","manager","partner"];
+        const roles=["intern","senior","manager","partner"];
         chartInst.current.role = new window.Chart(refRole.current,{
           type:"bar",
           data:{ labels:roles.map(r=>r.charAt(0).toUpperCase()+r.slice(1)),
@@ -5678,6 +5802,7 @@ function ProductivityDashboard({ users=[], projects=[], tss=[] }) {
               <option value="all">All roles</option>
               <option value="partner">Partners</option>
               <option value="manager">Managers</option>
+              <option value="senior">Seniors</option>
               <option value="intern">Interns</option>
             </select>
           </div>
@@ -5697,7 +5822,7 @@ function ProductivityDashboard({ users=[], projects=[], tss=[] }) {
                   <tr key={s.id}>
                     <td className="fw6">{s.name}</td>
                     <td>
-                      <span className={`bdg ${s.role==="partner"?"rpa":s.role==="manager"?"rma":"ria"}`}>{s.role}</span>
+                      <span className={`bdg ${roleBadgeCls(s.role)}`}>{s.role}</span>
                     </td>
                     <td>{fmtHrs(s.total)}h</td>
                     <td>{fmtHrs(s.billable)}h</td>
@@ -8915,26 +9040,8 @@ export default function App() {
   const calcPendingCount = (cu) => {
     if(!cu) return 0;
     const isP = cu.role==="partner";
-    const myMgrProjIds = !isP ? projects.filter(p=>(p.assignedManagers||[]).includes(cu.id)).map(p=>p.id) : [];
-
-    const reg = tss.filter(t=>{
-      const u2=users.find(u=>u.id===t.userId);
-      if(!["pending","resubmitted"].includes(t.status)) return false;
-      if(isP){
-        if(u2?.role!=="manager"&&u2?.role!=="intern") return false;
-        if(t.isInternal) return true; // badge count: visible to all partners, same as pending
-        const proj = projects.find(px=>px.id===t.projectId);
-        if(!proj) return false;
-        const isMyProj = proj.assignedPartnerId===cu.id||(proj.assignedPartners||[]).includes(cu.id);
-        if(!isMyProj) return false;
-        if(u2?.role==="manager") return true;
-        if(u2?.role==="intern") return (proj.assignedManagers||[]).length===0;
-        return false;
-      }
-      if(u2?.role!=="intern") return false;
-      if(t.isInternal) return (t.internalApprovers||[]).includes(cu.id);
-      return myMgrProjIds.includes(t.projectId);
-    }).length;
+    if(!isApproverRole(cu.role)) return 0;
+    const reg = tss.filter(t=>["pending","resubmitted"].includes(t.status) && canApproveEntry(cu, t, users, projects)).length;
 
     const onBehalf = isP ? tss.filter(t=>t.status==="pending_partner"&&t.userId===cu.id).length : 0;
     return reg + onBehalf;
@@ -9012,11 +9119,11 @@ export default function App() {
             {tab==="projects"   &&<Projects     user={currentUser} {...db_props}/>}
             {tab==="appraisal" &&<PerformanceAppraisal user={currentUser} {...db_props} oneOnOnes={oneOnOnes}/>}
             {tab==="goals"     &&<GoalSetting user={currentUser} {...db_props}/>}
-            {tab==="approvals"  &&["partner","manager"].includes(currentUser.role)&&<Approvals user={currentUser} {...db_props}/>}
+            {tab==="approvals"  &&isApproverRole(currentUser.role)&&<Approvals user={currentUser} {...db_props}/>}
             {tab==="reports"    &&currentUser.role==="partner"&&<Reports  user={currentUser} {...db_props} setLocked={setLocked}/>}
             {tab==="profitability"&&currentUser.role==="partner"&&<Profitability {...db_props}/>}
             {tab==="productivity" &&currentUser.role==="partner"&&<ProductivityDashboard user={currentUser} {...db_props}/>}
-            {tab==="compliance" &&["partner","manager"].includes(currentUser.role)&&<Compliance user={currentUser} {...db_props}/>}
+            {tab==="compliance" &&["partner","manager","senior"].includes(currentUser.role)&&<Compliance user={currentUser} {...db_props}/>}
             {tab==="leave"       &&<Leave user={currentUser} {...db_props} tss={tss}/>}
             {tab==="audit"      &&currentUser.role==="partner"&&<AuditTrail audit={audit}/>}
             {tab==="users"      &&currentUser.role==="partner"&&<UserManagement user={currentUser} {...db_props}/>}
